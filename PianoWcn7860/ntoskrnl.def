@@ -1,0 +1,18 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+RtlInitUnicodeString
+MmMapIoSpace
+MmUnmapIoSpace
+MmAllocateContiguousMemorySpecifyCache
+MmFreeContiguousMemory
+MmGetPhysicalAddress
+ExAllocatePoolWithTag
+ExFreePoolWithTag
+PsCreateSystemThread
+PsTerminateSystemThread
+KeDelayExecutionThread
+KeQueryPerformanceCounter
+ZwCreateFile
+ZwReadFile
+ZwWriteFile
+ZwClose

@@ -1,0 +1,10 @@
+LIBRARY advapi32.dll
+EXPORTS
+StartServiceCtrlDispatcherW
+RegisterServiceCtrlHandlerW
+SetServiceStatus
+OpenProcessToken
+DuplicateTokenEx
+SetTokenInformation
+GetTokenInformation
+CreateProcessAsUserW

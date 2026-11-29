@@ -1,0 +1,25 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+RtlInitUnicodeString
+IoCreateDevice
+IoDeleteDevice
+IoCreateSymbolicLink
+IoDeleteSymbolicLink
+IofCompleteRequest
+MmMapIoSpace
+MmUnmapIoSpace
+MmAllocateContiguousMemorySpecifyCache
+MmFreeContiguousMemory
+MmGetPhysicalAddress
+ExAllocatePoolWithTag
+ExFreePoolWithTag
+KeInitializeSpinLock
+KeAcquireSpinLockRaiseToDpc
+KeReleaseSpinLock
+PsCreateSystemThread
+PsTerminateSystemThread
+KeDelayExecutionThread
+KeQueryPerformanceCounter
+ZwCreateFile
+ZwWriteFile
+ZwClose

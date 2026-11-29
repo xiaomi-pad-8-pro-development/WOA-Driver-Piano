@@ -1,0 +1,11 @@
+LIBRARY kernel32.dll
+EXPORTS
+CreateFileW
+ReadFile
+WriteFile
+CloseHandle
+Sleep
+GetLastError
+GetCurrentProcess
+WTSGetActiveConsoleSessionId
+WaitForSingleObject

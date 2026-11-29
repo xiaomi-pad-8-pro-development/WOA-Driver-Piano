@@ -1,0 +1,12 @@
+*.obj
+*.lib
+*.sys
+*.exe
+*.bin
+*.elf
+*.cfg
+*.msc
+*.e[0-9a-f][0-9a-f]
+fw/
+deps/
+out/

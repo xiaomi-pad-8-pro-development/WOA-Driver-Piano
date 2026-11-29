@@ -1,0 +1,3 @@
+LIBRARY wtsapi32.dll
+EXPORTS
+WTSQueryUserToken
