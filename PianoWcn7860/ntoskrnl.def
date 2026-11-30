@@ -1,6 +1,9 @@
 LIBRARY ntoskrnl.exe
 EXPORTS
 RtlInitUnicodeString
+IoCreateDevice
+IoCreateSymbolicLink
+IofCompleteRequest
 MmMapIoSpace
 MmUnmapIoSpace
 MmAllocateContiguousMemorySpecifyCache
@@ -15,4 +18,5 @@ KeQueryPerformanceCounter
 ZwCreateFile
 ZwReadFile
 ZwWriteFile
+ZwFlushBuffersFile
 ZwClose

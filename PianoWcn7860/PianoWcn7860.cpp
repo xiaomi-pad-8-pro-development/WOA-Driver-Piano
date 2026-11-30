@@ -5,6 +5,14 @@ extern "C" {
 #include "WifiPmic.h"
 #include "WifiDma.h"
 #include "nw_abi.h"
+#include "PianoWcnIoctl.h"
+__declspec(dllimport) NTSTATUS __stdcall ZwFlushBuffersFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock);
+extern "C" int nw_board_option(const char *name, int fallback) {
+    if (name && name[0] == 'c' && name[1] == 'b' && name[2] == 'c' && name[3] == '\0') return 0;
+    if (name && name[0] == 'q' && name[1] == 'd' && name[2] == 's' && name[3] == 's' && name[4] == '\0') return 1;
+    return fallback;
+}
+extern "C" void nw_log_smmu_fault(void);
 void *memset(void *dst, int c, size_t n) { return k_memset(dst, c, n); }
 void *memcpy(void *dst, const void *src, size_t n) { return k_memcpy(dst, src, n); }
 int memcmp(const void *a, const void *b, size_t n) {
@@ -19,8 +27,10 @@ int memcmp(const void *a, const void *b, size_t n) {
 
 using namespace pagani_wifi;
 
-/* Log buffer (32 KiB) */
-static char g_log[32768];
+static volatile int g_wifi_ready = 0;
+
+/* Log buffer (64 KiB) */
+static char g_log[65536];
 static size_t g_log_pos = 0;
 
 static void append_str(const char *s) {
@@ -35,7 +45,7 @@ static void append_line(const char *s) {
     append_str("\r\n");
 }
 
-static void flush_log(void) {
+static NTSTATUS flush_log(void) {
     UNICODE_STRING path;
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
@@ -46,12 +56,16 @@ static void flush_log(void) {
     oa.ObjectName = &path;
     oa.Attributes = OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE;
     NTSTATUS st = ZwCreateFile(&hFile, GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, NULL,
-                               0x80, FILE_SHARE_READ | 0x2, FILE_OVERWRITE_IF,
-                               FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+                               0x80, FILE_SHARE_READ | 0x2, 0x00000003 /* FILE_OPEN_IF */,
+                               FILE_SYNCHRONOUS_IO_NONALERT | 0x00000002 /* FILE_WRITE_THROUGH */, NULL, 0);
     if (st == STATUS_SUCCESS && hFile) {
-        ZwWriteFile(hFile, NULL, NULL, NULL, &iosb, g_log, (ULONG)g_log_pos, NULL, NULL);
+        LARGE_INTEGER off0;
+        off0.QuadPart = 0;
+        ZwWriteFile(hFile, NULL, NULL, NULL, &iosb, g_log, (ULONG)sizeof(g_log), &off0, NULL);
+        ZwFlushBuffersFile(hFile, &iosb);
         ZwClose(hFile);
     }
+    return st;
 }
 
 /* Delays */
@@ -332,6 +346,18 @@ static int smmu_takeover(uint16_t stream, uint64_t dma, uint64_t bytes) {
 
 /* MHI BAR0 + DMA cache callbacks */
 static WinMap g_bar0;
+extern "C" void nw_log_smmu_fault(void) {
+    char line[160]; PwText t; pw_text_start(&t, line, sizeof(line));
+    pw_text_str(&t, "[wifi] rddm_smmu");
+    if (g_smmu.va) {
+        pw_text_kx(&t, "gfsr", win_rd(g_smmu, 0x48));
+        pw_text_kx(&t, "gfar", ((uint64_t)win_rd(g_smmu, 0x50) << 32) | win_rd(g_smmu, 0x4c));
+        pw_text_kx(&t, "syn0", win_rd(g_smmu, 0x54));
+        pw_text_kx(&t, "syn1", win_rd(g_smmu, 0x58));
+    }
+    append_line(line);
+    flush_log();
+}
 static uint32_t mhi_rd(void *, uint32_t reg) { return win_rd(g_bar0, reg); }
 static void mhi_wr(void *, uint32_t reg, uint32_t val) { win_wr(g_bar0, reg, val); }
 static void mhi_clean(void *, const void *va, size_t bytes) {
@@ -411,6 +437,10 @@ static void WcnWorkerThread(PVOID ctx) {
     (void)ctx;
     delay_ms(6000);
     append_line("PianoWcn7860: worker awake");
+    for (int w = 0; w < 60; ++w) {
+        if (flush_log() == STATUS_SUCCESS) break;
+        delay_ms(500);
+    }
     boost_cpu_scmi();
     flush_log();
 
@@ -512,10 +542,11 @@ static void WcnWorkerThread(PVOID ctx) {
     }
 
     /* Stage 6: Ath12kWifi full stack (MHI + QMI + WMI + mac80211 + scan) */
-    uint32_t dma_bytes = 32u * 1024u * 1024u;
+    uint32_t dma_bytes = 64u * 1024u * 1024u;
     PHYSICAL_ADDRESS lo, hi32, hi36, bd;
     lo.QuadPart = 0; hi32.QuadPart = 0xFFFFFFFFLL; hi36.QuadPart = 0xFFFFFFFFFLL; bd.QuadPart = 0;
     uint8_t *dma_va = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(dma_bytes, lo, hi32, bd, 0 /* MmNonCached */);
+    if (!dma_va) { dma_bytes = 32u * 1024u * 1024u; dma_va = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(dma_bytes, lo, hi32, bd, 0); }
     if (!dma_va) { dma_bytes = 16u * 1024u * 1024u; dma_va = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(dma_bytes, lo, hi32, bd, 0); }
     if (!dma_va) dma_va = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(dma_bytes, lo, hi36, bd, 0);
     uint64_t dma_bus = dma_va ? (uint64_t)MmGetPhysicalAddress(dma_va).QuadPart : 0;
@@ -575,7 +606,7 @@ static void WcnWorkerThread(PVOID ctx) {
         [](unsigned int ms) { delay_ms(ms); },
         []() {},
         [](int lvl, const char *s) {
-            if (lvl <= 6) { append_line(s); if (lvl <= 4) flush_log(); }
+            if (lvl <= 7) { append_line(s); flush_log(); }
         },
         []() { flush_log(); for (;;) delay_ms(60000); },
         [](size_t n) -> void * {
@@ -598,9 +629,10 @@ static void WcnWorkerThread(PVOID ctx) {
             PCWSTR fname = NULL;
             uint32_t max_sz = 512u * 1024u;
             if (pw_streq(base, "amss.bin")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\amss20.bin"; max_sz = 8u * 1024u * 1024u; }
-            else if (pw_streq(base, "board.bin")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\bdwlan.elf"; }
+            else if (pw_streq(base, "board.bin") || pw_streq(base, "board-2.bin")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\bdwlan.elf"; }
             else if (pw_streq(base, "regdb.bin")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\regdb_xiaomi.bin"; }
             else if (pw_streq(base, "m3.bin")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\phy_ucode20.elf"; }
+            else if (pw_streq(base, "tmel_peach_20.elf")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\tmel_peach_20.elf"; max_sz = 2u * 1024u * 1024u; }
             else if (pw_streq(base, "aux_ucode.bin")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\aux_ucode20.elf"; }
             else if (pw_streq(base, "qdss_trace_config_v2.cfg")) { fname = (PCWSTR)L"\\??\\C:\\Windows\\System32\\drivers\\peach\\qdss_trace_config_v2.cfg"; }
             else return -1;
@@ -644,6 +676,10 @@ static void WcnWorkerThread(PVOID ctx) {
     ev.scan_done = []() { s_scan_done = 1; };
     nw_wifi_set_events(&ev);
 
+    append_line("[wifi] pre-nw_wifi_start");
+    flush_log();
+    delay_ms(3000);
+
     int wr = nw_wifi_start(&plat, &board);
     {
         char line[128]; PwText t; pw_text_start(&t, line, sizeof(line));
@@ -652,9 +688,10 @@ static void WcnWorkerThread(PVOID ctx) {
         flush_log();
     }
     if (wr == 0) {
+        g_wifi_ready = 1;
         int scan_sent = 0, scan_logged = 0;
         uint64_t next_flush = hw_now_ms(NULL) + 2000;
-        for (uint32_t iter = 0; iter < 30000; ++iter) {
+        for (;;) {
             int busy = nw_wifi_step();
             if (!scan_sent && nw_wifi_stats.stage >= 4) {
                 scan_sent = 1;
@@ -692,6 +729,15 @@ static void WcnWorkerThread(PVOID ctx) {
                 pw_text_kd(&t, "scans", nw_wifi_stats.scans);
                 pw_text_kd(&t, "bss", nw_wifi_stats.bss_seen);
                 pw_text_kd(&t, "err", nw_wifi_stats.last_err);
+                if (g_smmu.va) {
+                    uint32_t gfsr = win_rd(g_smmu, 0x48);
+                    if (gfsr) {
+                        pw_text_kx(&t, "gfsr", gfsr);
+                        pw_text_kx(&t, "gfar", ((uint64_t)win_rd(g_smmu, 0x50) << 32) | win_rd(g_smmu, 0x4c));
+                        pw_text_kx(&t, "syn0", win_rd(g_smmu, 0x54));
+                        pw_text_kx(&t, "syn1", win_rd(g_smmu, 0x58));
+                    }
+                }
                 append_line(line);
                 flush_log();
             }
@@ -702,11 +748,152 @@ static void WcnWorkerThread(PVOID ctx) {
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+static NTSTATUS WcnDispatchCreateClose(PDEVICE_OBJECT dev, PIRP irp) {
+    (void)dev;
+    *(NTSTATUS *)((uint8_t *)irp + IRP_STATUS_OFF) = STATUS_SUCCESS;
+    *(ULONG_PTR *)((uint8_t *)irp + IRP_INFO_OFF) = 0;
+    IofCompleteRequest(irp, 0);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS WcnDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
+    (void)dev;
+    uint8_t *stk = *(uint8_t **)((uint8_t *)irp + IRP_CURSTACK_OFF);
+    ULONG out_len = *(ULONG *)(stk + 0x08);
+    ULONG in_len  = *(ULONG *)(stk + 0x10);
+    ULONG code    = *(ULONG *)(stk + 0x18);
+    void *buf     = *(void **)((uint8_t *)irp + IRP_SYSBUF_OFF);
+
+    NTSTATUS st = (NTSTATUS)0xC0000010L;
+    ULONG_PTR info = 0;
+
+    if (!g_wifi_ready) {
+        st = (NTSTATUS)0xC00000A3L;
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_STATUS)) {
+        if (out_len >= sizeof(PianoWcnStatus)) {
+            struct nw_wifi_status nst = {};
+            nw_wifi_status_get(&nst);
+            PianoWcnStatus *out = (PianoWcnStatus *)buf;
+            k_memset(out, 0, sizeof(*out));
+            out->state = nst.state;
+            out->result = nst.result;
+            k_memcpy(out->bssid, nst.bssid, 6);
+            out->ssid_len = nst.ssid_len;
+            k_memcpy(out->ssid, nst.ssid, 32);
+            out->freq_mhz = nst.freq_mhz;
+            out->signal_dbm = nst.signal_dbm;
+            k_memcpy(out->mac, nst.mac, 6);
+            out->channels = nst.channels;
+            out->stage = nw_wifi_stats.stage;
+            out->scans = nw_wifi_stats.scans;
+            out->frames = nw_wifi_stats.frames;
+            out->beacons = nw_wifi_stats.beacons;
+            out->bss_seen = nw_wifi_stats.bss_seen;
+            out->last_err = nw_wifi_stats.last_err;
+            st = STATUS_SUCCESS;
+            info = sizeof(PianoWcnStatus);
+        } else {
+            st = STATUS_BUFFER_TOO_SMALL;
+        }
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_SCAN)) {
+        const uint8_t *ssid = NULL;
+        size_t slen = 0;
+        if (in_len >= sizeof(PianoWcnScanReq)) {
+            const PianoWcnScanReq *req = (const PianoWcnScanReq *)buf;
+            if (req->ssid_len > 0 && req->ssid_len <= 32) {
+                ssid = req->ssid;
+                slen = req->ssid_len;
+            }
+        }
+        int rc = nw_wifi_scan(ssid, slen);
+        st = (rc == 0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_BSS_COUNT)) {
+        if (out_len >= sizeof(PianoWcnBssCount)) {
+            ((PianoWcnBssCount *)buf)->count = nw_wifi_bss_count();
+            st = STATUS_SUCCESS;
+            info = sizeof(PianoWcnBssCount);
+        } else {
+            st = STATUS_BUFFER_TOO_SMALL;
+        }
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_BSS_GET)) {
+        if (in_len >= sizeof(PianoWcnBssReq) && out_len >= sizeof(PianoWcnBssInfo)) {
+            int idx = ((const PianoWcnBssReq *)buf)->index;
+            struct nw_bss_info bss = {};
+            if (nw_wifi_bss_get(idx, &bss) == 0) {
+                PianoWcnBssInfo *out = (PianoWcnBssInfo *)buf;
+                k_memset(out, 0, sizeof(*out));
+                k_memcpy(out->bssid, bss.bssid, 6);
+                out->ssid_len = bss.ssid_len;
+                k_memcpy(out->ssid, bss.ssid, 32);
+                out->freq_mhz = bss.freq_mhz;
+                out->signal_dbm = bss.signal_dbm;
+                out->caps = bss.caps;
+                out->beacon_int = bss.beacon_int;
+                out->age_ms = bss.age_ms;
+                st = STATUS_SUCCESS;
+                info = sizeof(PianoWcnBssInfo);
+            } else {
+                st = STATUS_INVALID_PARAMETER;
+            }
+        } else {
+            st = STATUS_BUFFER_TOO_SMALL;
+        }
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_CONNECT)) {
+        if (in_len >= sizeof(PianoWcnConnectReq)) {
+            const PianoWcnConnectReq *req = (const PianoWcnConnectReq *)buf;
+            size_t slen = req->ssid_len <= 32 ? req->ssid_len : 32;
+            const uint8_t *bssid = req->has_bssid ? req->bssid : NULL;
+            const char *pass = req->pass_len ? req->pass : NULL;
+            size_t plen = req->pass_len <= 64 ? req->pass_len : 64;
+            int rc = nw_wifi_connect(req->ssid, slen, bssid, pass, plen);
+            st = (rc == 0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+        } else {
+            st = STATUS_BUFFER_TOO_SMALL;
+        }
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_DISCONNECT)) {
+        nw_wifi_disconnect();
+        st = STATUS_SUCCESS;
+    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_TX_REASONS)) {
+        if (out_len >= sizeof(PianoWcnTextReply)) {
+            PianoWcnTextReply *out = (PianoWcnTextReply *)buf;
+            k_memset(out, 0, sizeof(*out));
+            nw_wifi_tx_reasons(out->text, sizeof(out->text));
+            st = STATUS_SUCCESS;
+            info = sizeof(PianoWcnTextReply);
+        } else {
+            st = STATUS_BUFFER_TOO_SMALL;
+        }
+    }
+
+    *(NTSTATUS *)((uint8_t *)irp + IRP_STATUS_OFF) = st;
+    *(ULONG_PTR *)((uint8_t *)irp + IRP_INFO_OFF) = info;
+    IofCompleteRequest(irp, 0);
+    return st;
+}
+
+extern "C" int PianoWcnRegisterNdis(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath,
+                                    PDRIVER_DISPATCH create_close, PDRIVER_DISPATCH ioctl);
+
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) {
-    (void)DriverObject;
-    (void)RegistryPath;
-    HANDLE hThread = NULL;
-    NTSTATUS st = PsCreateSystemThread(&hThread, 0x001FFFFF, NULL, NULL, NULL, WcnWorkerThread, NULL);
-    if (st == STATUS_SUCCESS && hThread) ZwClose(hThread);
+    static volatile int worker_started = 0;
+    if (!worker_started) {
+        worker_started = 1;
+        HANDLE hThread = NULL;
+        NTSTATUS st = PsCreateSystemThread(&hThread, 0x001FFFFF, NULL, NULL, NULL, WcnWorkerThread, NULL);
+        if (st == STATUS_SUCCESS && hThread) ZwClose(hThread);
+    }
+    if (PianoWcnRegisterNdis(DriverObject, RegistryPath, WcnDispatchCreateClose, WcnDispatchIoctl) != 0) {
+        UNICODE_STRING dev_name, sym_name;
+        RtlInitUnicodeString(&dev_name, (PCWSTR)u"\\Device\\PianoWcn7860");
+        RtlInitUnicodeString(&sym_name, (PCWSTR)u"\\DosDevices\\PianoWcn7860");
+        PDEVICE_OBJECT dev_obj = NULL;
+        if (IoCreateDevice(DriverObject, 0, &dev_name, 0x22, 0, 0, &dev_obj) == STATUS_SUCCESS && dev_obj) {
+            IoCreateSymbolicLink(&sym_name, &dev_name);
+            PDRIVER_DISPATCH *mj = (PDRIVER_DISPATCH *)((uint8_t *)DriverObject + DRIVER_OBJ_MAJOR_OFF);
+            mj[IRP_MJ_CREATE] = WcnDispatchCreateClose;
+            mj[IRP_MJ_CLOSE] = WcnDispatchCreateClose;
+            mj[14 /* IRP_MJ_DEVICE_CONTROL */] = WcnDispatchIoctl;
+        }
+    }
     return STATUS_SUCCESS;
 }

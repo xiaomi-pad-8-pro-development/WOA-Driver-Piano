@@ -1,0 +1,40 @@
+; Qualcomm Adreno 830 GPU (Display-Only PnP Stub) for Xiaomi Pad 8 Pro (Piano)
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = PianoA830.cat
+DriverVer   = 11/30/2026,1.0.0.2
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = PianoA830_Install, Root\PianoA830
+
+[PianoA830_Install]
+CopyFiles = PianoA830_Copy
+
+[PianoA830_Copy]
+PianoA830Display.sys
+
+[PianoA830_Install.Services]
+AddService = PianoA830Display, 0x00000002, PianoA830_Service_Inst
+
+[PianoA830_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 0 ; SERVICE_ERROR_IGNORE
+ServiceBinary  = %13%\PianoA830Display.sys
+
+[Strings]
+ManufacturerName = "Piano WOA Project"
+DeviceDesc       = "Qualcomm Adreno 830 GPU (Piano)"
+ServiceDesc      = "Qualcomm Adreno 830 Display Driver"

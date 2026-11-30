@@ -1,0 +1,58 @@
+[Version]
+Signature   = "$Windows NT$"
+Class       = Net
+ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+DriverVer   = 11/30/2026,1.0.0.2
+CatalogFile = PianoWcn7860.cat
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = PianoWcn7860.ndi, Root\PianoWcn7860
+
+[PianoWcn7860.ndi.NT]
+Characteristics = 0x84
+BusType         = 1
+*IfType         = 6
+*MediaType      = 0
+*PhysicalMediaType = 14
+AddReg          = PianoWcn7860.Reg
+CopyFiles       = PianoWcn7860.CopyFiles
+
+[PianoWcn7860.Reg]
+HKR, Ndi,            Service,    0, "PianoWcn7860"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[PianoWcn7860.ndi.NT.Services]
+AddService = PianoWcn7860, 2, PianoWcn7860.Service
+
+[PianoWcn7860.Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 0
+ErrorControl   = 0
+ServiceBinary  = %12%\PianoWcn7860.sys
+
+[PianoWcn7860.ndi.NT.Interfaces]
+AddInterface = {cac88484-7515-4c03-82e6-71a87abac361},,,
+
+[PianoWcn7860.CopyFiles]
+PianoWcn7860.sys
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+PianoWcn7860.sys = 1
+
+[DestinationDirs]
+PianoWcn7860.CopyFiles = 12
+
+[Strings]
+ManufacturerName = "Xiaomi Pad 8 Pro WOA"
+DeviceDesc       = "Qualcomm WCN7860 Wi-Fi Adapter (Piano)"
+ServiceDesc      = "PianoWcn7860 NDIS Miniport Driver"
+DiskName         = "PianoWcn7860 Driver Disk"

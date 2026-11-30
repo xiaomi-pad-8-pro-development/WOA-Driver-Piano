@@ -13,6 +13,11 @@ int strcmp(const char *a, const char *b) {
     return (unsigned char)*a - (unsigned char)*b;
 }
 
+int strncmp(const char *a, const char *b, size_t n) {
+    while (n && *a && *a == *b) { ++a; ++b; --n; }
+    return n ? (unsigned char)*a - (unsigned char)*b : 0;
+}
+
 char *strchr(const char *s, int c) {
     while (*s) {
         if (*s == (char)c) return (char *)s;
@@ -75,12 +80,27 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
             continue;
         }
         ++fmt;
-        int zpad = 0, width = 0, lng = 0;
-        if (*fmt == '0') { zpad = 1; ++fmt; }
-        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); ++fmt; }
+        int zpad = 0, width = 0, prec = -1, lng = 0;
+        while (*fmt == '-' || *fmt == '+' || *fmt == ' ' || *fmt == '#' || *fmt == '0') {
+            if (*fmt == '0') zpad = 1;
+            ++fmt;
+        }
+        if (*fmt == '*') {
+            width = va_arg(ap, int);
+            if (width < 0) width = -width;
+            ++fmt;
+        } else {
+            while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); ++fmt; }
+        }
         if (*fmt == '.') {
             ++fmt;
-            while (*fmt >= '0' && *fmt <= '9') ++fmt;
+            if (*fmt == '*') {
+                prec = va_arg(ap, int);
+                ++fmt;
+            } else {
+                prec = 0;
+                while (*fmt >= '0' && *fmt <= '9') { prec = prec * 10 + (*fmt - '0'); ++fmt; }
+            }
         }
         while (*fmt == 'l' || *fmt == 'z' || *fmt == 'h') {
             if (*fmt == 'l') ++lng;
@@ -99,9 +119,10 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
         } else if (spec == 's') {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
-            while (*s) {
+            int n = 0;
+            while (*s && (prec < 0 || n < prec)) {
                 if (pos + 1 < size) buf[pos] = *s;
-                ++pos; ++s;
+                ++pos; ++s; ++n;
             }
         } else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'p') {
             uint64_t val = 0;
